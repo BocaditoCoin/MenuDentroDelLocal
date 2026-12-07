@@ -57,6 +57,8 @@ function App() {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isSelectionOpen, setIsSelectionOpen] = useState(false);
   const [isQRScannerOpen, setIsQRScannerOpen] = useState(false);
+  const [isCustomerQrOpen, setIsCustomerQrOpen] = useState(false);
+  const [customerQrError, setCustomerQrError] = useState('');
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
   const [notification, setNotification] = useState<{message: string, type: 'success' | 'error'} | null>(null);
   
@@ -172,6 +174,32 @@ function App() {
       window.clearInterval(interval);
     };
   }, [qrOrderStatus?.orderId, qrOrderStatus?.status]);
+
+  // Render the customer's own QR without including any password or private credential.
+  useEffect(() => {
+    if (!isCustomerQrOpen || !user) return;
+    const timer = window.setTimeout(() => {
+      const container = document.getElementById('bocadito-customer-qr');
+      const QRCodeConstructor = (window as any).QRCode;
+      if (!container || !QRCodeConstructor) {
+        setCustomerQrError('No se pudo cargar el generador del QR. Comprueba la conexión.');
+        return;
+      }
+
+      container.innerHTML = '';
+      setCustomerQrError('');
+      new QRCodeConstructor(container, {
+        text: JSON.stringify({ type: 'client', clientId: Number(user.id) }),
+        width: 224,
+        height: 224,
+        colorDark: '#0f172a',
+        colorLight: '#ffffff',
+        correctLevel: QRCodeConstructor.CorrectLevel?.M
+      });
+    }, 100);
+
+    return () => window.clearTimeout(timer);
+  }, [isCustomerQrOpen, user?.id]);
 
   // Notification Timer
   useEffect(() => {
@@ -871,11 +899,17 @@ function App() {
                 ) : (
                     // --- USER LOGGED IN STATE ---
                     <div className="space-y-5">
-                        <div className="flex justify-between items-start">
-                             <div className="bg-slate-800 p-4 rounded-xl border border-slate-700 w-full text-center">
-                                <span className="text-xs text-slate-400 uppercase tracking-wide">Puntos Acumulados</span>
-                                <div className="text-2xl font-bold text-cyan-400 mt-1">{user.points}</div>
-                            </div>
+                        <div className="space-y-3">
+                          <div className="bg-slate-800 p-4 rounded-xl border border-slate-700 w-full text-center">
+                            <span className="text-xs text-slate-400 uppercase tracking-wide">Puntos Acumulados</span>
+                            <div className="text-2xl font-bold text-cyan-400 mt-1">{user.points}</div>
+                          </div>
+                          <button
+                            onClick={() => setIsCustomerQrOpen(true)}
+                            className="w-full border border-cyan-500/40 bg-cyan-900/20 hover:bg-cyan-800/30 text-cyan-300 font-bold py-3 rounded-xl text-sm transition-colors"
+                          >
+                            Mostrar mi QR de cliente
+                          </button>
                         </div>
 
                         {/* User Data Section */}
@@ -1038,6 +1072,21 @@ function App() {
                     </div>
                 )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {isCustomerQrOpen && user && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-cyan-500/40 bg-slate-900 p-5 text-center shadow-2xl">
+            <h3 className="text-lg font-black text-white">Mi QR de cliente</h3>
+            <p className="text-xs text-slate-400 mt-2 mb-4">Muéstralo al camarero para abrir tu ficha y asociar promociones a tu cuenta.</p>
+            <div className="min-h-[240px] flex items-center justify-center bg-white rounded-xl p-3">
+              <div id="bocadito-customer-qr" aria-label="Código QR de cliente" />
+            </div>
+            {customerQrError && <p className="text-xs text-rose-300 mt-3">{customerQrError}</p>}
+            <p className="text-[10px] text-slate-500 mt-3">Este código identifica tu cuenta. No contiene tu contraseña.</p>
+            <button onClick={() => setIsCustomerQrOpen(false)} className="w-full mt-4 bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-3 rounded-xl">Cerrar</button>
           </div>
         </div>
       )}
