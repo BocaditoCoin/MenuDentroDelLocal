@@ -112,11 +112,12 @@ export interface TableQrOrderInput {
   customerPhone?: string;
   items: Array<{
     id: string;
+    productId: string;
     name: string;
     qty: number;
     price: number;
     size: string;
-    extras: Array<{ name: string; price: number }>;
+    extras: Array<{ id: string; name: string; price: number }>;
   }>;
   total: number;
 }
