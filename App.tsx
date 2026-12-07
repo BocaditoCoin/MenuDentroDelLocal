@@ -389,11 +389,12 @@ function App() {
 
       const items = cart.map(item => ({
         id: item.id,
+        productId: item.productId,
         name: item.name,
         qty: item.quantity,
         price: item.price,
         size: item.variant,
-        extras: item.selectedExtras.map(extra => ({ name: extra.name, price: extra.price }))
+        extras: item.selectedExtras.map(extra => ({ id: extra.id, name: extra.name, price: extra.price }))
       }));
 
       const total = items.reduce((sum, item) =>
