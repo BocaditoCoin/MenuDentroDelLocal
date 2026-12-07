@@ -66,7 +66,7 @@ function App() {
   const [tableId, setTableId] = useState<string | null>(null);
   const [isSendingTableOrder, setIsSendingTableOrder] = useState(false);
   const sendingTableOrderRef = useRef(false);
-  const [qrOrderStatus, setQrOrderStatus] = useState<{ orderId: string; status: 'pending' | 'approved' | 'rejected'; message: string } | null>(null);
+  const [qrOrderStatus, setQrOrderStatus] = useState<{ orderId: string; accessToken: string; status: 'pending' | 'approved' | 'rejected'; message: string; updatedAt?: string } | null>(null);
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
 
   // --- Auth UI States ---
@@ -161,7 +161,7 @@ function App() {
     let active = true;
     const pollStatus = async () => {
       try {
-        const latest = await getTableQrOrderStatus(qrOrderStatus.orderId);
+        const latest = await getTableQrOrderStatus(qrOrderStatus.orderId, qrOrderStatus.accessToken);
         if (active) setQrOrderStatus(latest);
       } catch (error) {
         console.warn('No se pudo consultar el estado de la comanda QR:', error);
