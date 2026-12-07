@@ -3,8 +3,28 @@ import ProductCard from './components/ProductCard';
 import QRScanner from './components/QRScanner';
 import { CartItem, Product, Extra, User } from './types';
 import { fetchMenuData, getCategoriesFromProducts, loginUser, registerUser, updateUser, addPointsToUser, fetchAppLogo } from './services/menuService';
+import { createTableQrOrder, getTableQrOrderStatus } from './services/qrOrderService';
 
 const SESSION_KEY = 'BOCADITO_SESSION_V1';
+
+function normalizeTableCode(rawValue: string): string | null {
+  let value = String(rawValue || '').trim();
+  if (!value) return null;
+
+  try {
+    const url = new URL(value);
+    value = url.searchParams.get('table') || url.searchParams.get('mesa') || value;
+  } catch {
+    // The QR may contain a plain table code rather than a URL.
+  }
+
+  value = value.trim().replace(/^mesa\s*/i, '').replace(/^table\s*/i, '').trim();
+  value = value.replace(/^dom(?:icilio)?\s*/i, 'd').replace(/\s+/g, '').toLowerCase();
+
+  if (/^\d+$/.test(value)) return `m${value}`;
+  if (/^[mtbd]\d+$/.test(value)) return value;
+  return null;
+}
 
 function App() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -42,6 +62,8 @@ function App() {
   
   // Layout State
   const [tableId, setTableId] = useState<string | null>(null);
+  const [isSendingTableOrder, setIsSendingTableOrder] = useState(false);
+  const [qrOrderStatus, setQrOrderStatus] = useState<{ orderId: string; status: 'pending' | 'approved' | 'rejected'; message: string } | null>(null);
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
 
   // --- Auth UI States ---
@@ -127,6 +149,28 @@ function App() {
         setTableId(tableParam);
     }
   }, []);
+
+  // Track the real TPV approval state for the last table comanda.
+  useEffect(() => {
+    if (!qrOrderStatus?.orderId || qrOrderStatus.status !== 'pending') return;
+
+    let active = true;
+    const pollStatus = async () => {
+      try {
+        const latest = await getTableQrOrderStatus(qrOrderStatus.orderId);
+        if (active) setQrOrderStatus(latest);
+      } catch (error) {
+        console.warn('No se pudo consultar el estado de la comanda QR:', error);
+      }
+    };
+
+    void pollStatus();
+    const interval = window.setInterval(pollStatus, 2500);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [qrOrderStatus?.orderId, qrOrderStatus?.status]);
 
   // Notification Timer
   useEffect(() => {
@@ -301,84 +345,124 @@ function App() {
     }));
   };
 
+  const handleSendTableOrder = async () => {
+    if (!tableId || cart.length === 0 || isSendingTableOrder || qrOrderStatus?.status === 'pending') return;
+
+    setIsSendingTableOrder(true);
+    try {
+      const tableName = tableId.startsWith('m')
+        ? tableId.slice(1)
+        : tableId.startsWith('d')
+          ? `Dom ${tableId.slice(1)}`
+          : tableId.toUpperCase();
+
+      const items = cart.map(item => ({
+        id: item.id,
+        name: item.name,
+        qty: item.quantity,
+        price: item.price,
+        size: item.variant,
+        extras: item.selectedExtras.map(extra => ({ name: extra.name, price: extra.price }))
+      }));
+
+      const total = items.reduce((sum, item) =>
+        sum + (item.price + item.extras.reduce((extraSum, extra) => extraSum + extra.price, 0)) * item.qty, 0
+      );
+
+      const created = await createTableQrOrder({
+        tableId,
+        tableName,
+        customerName: user?.name || 'Cliente en mesa',
+        customerPhone: user?.phone || '',
+        items,
+        total
+      });
+
+      setQrOrderStatus(created);
+      setCart([]);
+      setIsSelectionOpen(false);
+      setNotification({ message: `Comanda enviada a la mesa ${tableName}. Esperando al camarero.`, type: 'success' });
+    } catch (error: any) {
+      console.error('Error enviando comanda de mesa:', error);
+      setNotification({ message: error?.message || 'No se pudo enviar la comanda. Inténtalo de nuevo.', type: 'error' });
+    } finally {
+      setIsSendingTableOrder(false);
+    }
+  };
+
   // --- QR SCANNER LOGIC ---
-
   const handleScanSuccess = async (decodedText: string) => {
-      setIsQRScannerOpen(false);
+    setIsQRScannerOpen(false);
+    let tableCandidate = decodedText;
 
-      // Attempt to parse as JSON (Special Promo QR)
-      try {
-          const qrData = JSON.parse(decodedText);
-          
-          if (typeof qrData === 'object' && qrData !== null) {
-              let message = "";
-              
-              if (qrData.points && typeof qrData.points === 'number') {
-                  if (user) {
-                      try {
-                          const newTotal = await addPointsToUser(user.id, qrData.points);
-                          setUser(prev => prev ? { ...prev, points: newTotal } : null);
-                          message += `¡Has ganado ${qrData.points} puntos! `;
-                      } catch (e) {
-                          console.error("Error adding points", e);
-                          message += "Error sumando puntos (servidor). ";
-                      }
-                  } else {
-                      setPendingPoints(qrData.points);
-                      setIsProfileOpen(true);
-                      setNotification({ 
-                          message: `¡QR de ${qrData.points} PUNTOS detectado! Inicia sesión para guardarlos.`, 
-                          type: 'success' 
-                      });
-                      return; // Stop execution here to focus on auth
-                  }
-              }
+    try {
+      const qrData = JSON.parse(decodedText);
+      if (typeof qrData === 'object' && qrData !== null) {
+        if (qrData.type === 'table' || qrData.tableId || qrData.table || qrData.mesa) {
+          tableCandidate = qrData.tableId || qrData.table || qrData.mesa;
+        } else {
+          let message = '';
 
-              if (Array.isArray(qrData.products)) {
-                  let addedCount = 0;
-                  qrData.products.forEach((prodId: string) => {
-                      const productFound = products.find(p => p.id === prodId || p.id.endsWith(prodId));
-                      if (productFound) {
-                           const newItem: CartItem = {
-                              id: crypto.randomUUID(),
-                              productId: productFound.id,
-                              name: productFound.name,
-                              variant: 'Normal',
-                              price: productFound.priceNormal,
-                              quantity: 1,
-                              selectedExtras: []
-                           };
-                           addToCart(newItem);
-                           addedCount++;
-                      }
-                  });
-                  if (addedCount > 0) {
-                      message += `Se han añadido ${addedCount} platos a tu lista. `;
-                  }
+          if (qrData.points && typeof qrData.points === 'number' && qrData.points > 0) {
+            if (user) {
+              try {
+                const newTotal = await addPointsToUser(user.id, qrData.points);
+                setUser(prev => prev ? { ...prev, points: newTotal } : null);
+                message += `¡Has ganado ${qrData.points} puntos! `;
+              } catch (error) {
+                console.error('Error adding points', error);
+                message += 'Error sumando los puntos. ';
               }
-
-              if (message) {
-                  setNotification({ message, type: 'success' });
-                  return;
-              }
+            } else {
+              setPendingPoints(qrData.points);
+              setIsProfileOpen(true);
+              setNotification({
+                message: `¡QR de ${qrData.points} puntos detectado! Inicia sesión para guardarlos.`,
+                type: 'success'
+              });
+              return;
+            }
           }
-      } catch (e) {
-          // Not JSON
-      }
 
-      let scannedTableId = decodedText;
-      try {
-          if (decodedText.startsWith('http')) {
-              const url = new URL(decodedText);
-              const tId = url.searchParams.get('table');
-              if (tId) scannedTableId = tId;
-          } 
-      } catch (e) {
-          // Raw text
+          if (Array.isArray(qrData.products)) {
+            let addedCount = 0;
+            qrData.products.forEach((prodId: string) => {
+              const productFound = products.find(product => product.id === prodId || product.id.endsWith(prodId));
+              if (productFound) {
+                addToCart({
+                  id: crypto.randomUUID(),
+                  productId: productFound.id,
+                  name: productFound.name,
+                  variant: 'Normal',
+                  price: productFound.priceNormal,
+                  quantity: 1,
+                  selectedExtras: []
+                });
+                addedCount++;
+              }
+            });
+            if (addedCount > 0) message += `Se han añadido ${addedCount} platos a tu lista. `;
+          }
+
+          if (message) {
+            setNotification({ message, type: 'success' });
+            return;
+          }
+        }
       }
-      setTableId(scannedTableId);
-      setNotification({ message: `¡Mesa ${scannedTableId} identificada!`, type: 'success' });
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      // A QR de mesa también puede contener texto plano o una URL.
+    }
+
+    const normalizedTableId = normalizeTableCode(tableCandidate);
+    if (!normalizedTableId) {
+      setNotification({ message: 'Código QR no reconocido. Escanea el código de una mesa o una promoción válida.', type: 'error' });
+      return;
+    }
+
+    setTableId(normalizedTableId);
+    setNotification({ message: `¡Mesa ${normalizedTableId.toUpperCase()} asignada! Ya puedes enviar comandas al TPV.`, type: 'success' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const totalItems = cart.reduce((acc, item) => acc + item.quantity, 0);
@@ -469,8 +553,13 @@ function App() {
                  {user ? `Hola, ${user.name}` : 'La identificación es opcional. Regístrate para acumular puntos.'}
              </p>
              <p className="text-cyan-300 text-xs mt-1">
-                 Inicia sesión, y escanea el qr en papel de tu mesa para ganas puntos
+                 Inicia sesión y escanea el QR de tu mesa para enviar comandas al camarero
              </p>
+             {qrOrderStatus && (
+               <div className={`mt-3 rounded-xl border px-3 py-2 text-xs font-semibold ${qrOrderStatus.status === 'approved' ? 'border-emerald-500/40 bg-emerald-900/20 text-emerald-300' : qrOrderStatus.status === 'rejected' ? 'border-rose-500/40 bg-rose-900/20 text-rose-300' : 'border-amber-500/40 bg-amber-900/20 text-amber-300'}`}>
+                 {qrOrderStatus.message}
+               </div>
+             )}
         </div>
 
         {/* Loading State */}
@@ -959,7 +1048,9 @@ function App() {
                 <div className="p-4 bg-slate-800 flex justify-between items-center border-b border-slate-700 shrink-0">
                     <div>
                         <h3 className="text-lg font-bold text-white">Mi Selección</h3>
-                        <p className="text-xs text-orange-400 font-semibold">⚠️ No es un pedido a cocina</p>
+                        <p className={`text-xs font-semibold ${tableId ? 'text-emerald-400' : 'text-orange-400'}`}>
+                          {tableId ? `Comanda para mesa ${tableId.toUpperCase()}` : '⚠️ No es un pedido a cocina'}
+                        </p>
                     </div>
                     <button onClick={() => setIsSelectionOpen(false)} className="text-slate-400 hover:text-white">
                         <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1034,17 +1125,35 @@ function App() {
                             </span>
                         </div>
                     )}
-                    <div className="bg-orange-500/10 border border-orange-500/30 rounded-lg p-3 mb-4">
-                        <p className="text-orange-400 text-sm text-center">
-                            Esta lista no se envía a cocina. Muéstrasela al camarero para que tome nota.
+                    {tableId ? (
+                      <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-3 mb-4">
+                        <p className="text-emerald-300 text-sm text-center">
+                          Esta comanda llegará al TPV de la mesa {tableId.toUpperCase()} y quedará pendiente hasta que el camarero la apruebe.
                         </p>
-                    </div>
-                    <button 
+                      </div>
+                    ) : (
+                      <div className="bg-orange-500/10 border border-orange-500/30 rounded-lg p-3 mb-4">
+                        <p className="text-orange-400 text-sm text-center">
+                          Esta lista no se envía a cocina. Muéstrasela al camarero para que tome nota.
+                        </p>
+                      </div>
+                    )}
+                    {tableId ? (
+                      <button
+                        onClick={handleSendTableOrder}
+                        disabled={cart.length === 0 || isSendingTableOrder || qrOrderStatus?.status === 'pending'}
+                        className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold py-4 rounded-xl shadow-lg shadow-emerald-900/30 transition-all active:scale-[0.98]"
+                      >
+                        {isSendingTableOrder ? 'Enviando comanda…' : qrOrderStatus?.status === 'pending' ? 'Esperando al camarero…' : 'Enviar comanda al camarero'}
+                      </button>
+                    ) : (
+                      <button
                         disabled={cart.length === 0}
                         className="w-full bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold py-4 rounded-xl shadow-lg shadow-cyan-900/30 transition-all active:scale-[0.98]"
-                    >
+                      >
                         Mostrar al Camarero
-                    </button>
+                      </button>
+                    )}
                 </div>
              </div>
         </div>
