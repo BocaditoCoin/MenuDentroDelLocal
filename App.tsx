@@ -144,9 +144,10 @@ function App() {
   // Handle URL Parameters
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const tableParam = params.get('table');
+    const tableParam = params.get('table') || params.get('mesa');
     if (tableParam) {
-        setTableId(tableParam);
+        const normalized = normalizeTableCode(tableParam);
+        if (normalized) setTableId(normalized);
     }
   }, []);
 
