@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import ProductCard from './components/ProductCard';
 import QRScanner from './components/QRScanner';
 import { CartItem, Product, Extra, User } from './types';
@@ -65,6 +65,7 @@ function App() {
   // Layout State
   const [tableId, setTableId] = useState<string | null>(null);
   const [isSendingTableOrder, setIsSendingTableOrder] = useState(false);
+  const sendingTableOrderRef = useRef(false);
   const [qrOrderStatus, setQrOrderStatus] = useState<{ orderId: string; status: 'pending' | 'approved' | 'rejected'; message: string } | null>(null);
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
 
@@ -375,8 +376,9 @@ function App() {
   };
 
   const handleSendTableOrder = async () => {
-    if (!tableId || cart.length === 0 || isSendingTableOrder || qrOrderStatus?.status === 'pending') return;
+    if (!tableId || cart.length === 0 || isSendingTableOrder || sendingTableOrderRef.current || qrOrderStatus?.status === 'pending') return;
 
+    sendingTableOrderRef.current = true;
     setIsSendingTableOrder(true);
     try {
       const tableName = tableId.startsWith('m')
@@ -415,6 +417,7 @@ function App() {
       console.error('Error enviando comanda de mesa:', error);
       setNotification({ message: error?.message || 'No se pudo enviar la comanda. Inténtalo de nuevo.', type: 'error' });
     } finally {
+      sendingTableOrderRef.current = false;
       setIsSendingTableOrder(false);
     }
   };
